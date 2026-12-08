@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      # 1. Download repository
+      # 1. Checkout repository
       - name: Checkout source
         uses: actions/checkout@v5
 
@@ -36,7 +36,7 @@ jobs:
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
 
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 
@@ -53,9 +53,9 @@ jobs:
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
-          echo "Android SDK ready"
+          echo "Android SDK configured"
 
-      # 4. Install Android packages
+      # 4. Install Android SDK packages
       - name: Install SDK packages
         shell: bash
         run: |
@@ -80,25 +80,25 @@ jobs:
         run: |
           set -e
 
-          ZIP_FILE="DARK.zip"
+          ZIP_FILE="$GITHUB_WORKSPACE/DARK.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
             echo "ERROR: DARK.zip not found"
-            ls -la
+            ls -la "$GITHUB_WORKSPACE"
             exit 1
           fi
 
-          echo "Using source: $ZIP_FILE"
+          mkdir -p "$GITHUB_WORKSPACE/extracted"
 
-          mkdir -p extracted
-          unzip -q "$ZIP_FILE" -d extracted
+          unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/extracted"
 
-          PROJECT_FILE=$(find extracted \
+          PROJECT_FILE=$(find "$GITHUB_WORKSPACE/extracted" \
             -type f -name project.godot -print -quit)
 
           if [ -z "$PROJECT_FILE" ]; then
             echo "ERROR: project.godot not found in DARK.zip"
-            find extracted -maxdepth 4 -type f | head -100
+            find "$GITHUB_WORKSPACE/extracted" \
+              -maxdepth 5 -type f | head -100
             exit 1
           fi
 
@@ -106,10 +106,10 @@ jobs:
 
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
-          echo "Godot project: $PROJECT_DIR"
+          echo "Godot project found: $PROJECT_DIR"
 
       # 6. Install Godot 4.7.2
-      - name: Install Godot 4.7.2
+      - name: Install Godot
         shell: bash
         run: |
           set -e
@@ -149,10 +149,10 @@ jobs:
 
           cp -r /tmp/godot_templates/templates/* "$TEMPLATE_DIR/"
 
-          echo "Export templates installed"
+          echo "Android templates installed"
 
-      # 8. Enable ETC2/ASTC for Android
-      - name: Configure Android texture compression
+      # 8. Configure Android texture compression
+      - name: Enable ETC2 ASTC
         shell: bash
         run: |
           set -e
@@ -174,36 +174,50 @@ jobs:
               >> "$PROJECT_FILE"
           fi
 
-          echo "===== Android texture setting ====="
-          grep -A5 '^\[rendering\]' "$PROJECT_FILE"
+          echo "ETC2/ASTC enabled"
 
-      # 9. Inspect project
+      # 9. Inspect source and export preset
       - name: Inspect Godot project
         shell: bash
         run: |
           set -e
 
-          echo "===== project.godot ====="
+          echo "===== PROJECT ====="
           sed -n '1,120p' "$PROJECT_DIR/project.godot"
 
-          echo "===== Main scene ====="
+          echo "===== MAIN SCENE ====="
 
           if [ -f "$PROJECT_DIR/scenes/main.tscn" ]; then
             nl -ba "$PROJECT_DIR/scenes/main.tscn" | head -100
           else
-            echo "WARNING: scenes/main.tscn not found"
-          fi
-
-          echo "===== Android export preset ====="
-
-          if [ -f "$PROJECT_DIR/export_presets.cfg" ]; then
-            cat "$PROJECT_DIR/export_presets.cfg"
-          else
-            echo "ERROR: export_presets.cfg not found"
+            echo "ERROR: scenes/main.tscn missing"
             exit 1
           fi
 
-      # 10. Import project
+          echo "===== EXPORT PRESET ====="
+
+          if [ ! -f "$PROJECT_DIR/export_presets.cfg" ]; then
+            echo "ERROR: export_presets.cfg missing"
+            exit 1
+          fi
+
+          cat "$PROJECT_DIR/export_presets.cfg"
+
+      # 10. Check Android preset
+      - name: Check Android preset
+        shell: bash
+        run: |
+          set -e
+
+          if ! grep -Eq '^[[:space:]]*name="Android"' \
+            "$PROJECT_DIR/export_presets.cfg"; then
+            echo "ERROR: Android preset not found"
+            exit 1
+          fi
+
+          echo "Android export preset found"
+
+      # 11. Import project
       - name: Import project
         shell: bash
         run: |
@@ -214,7 +228,7 @@ jobs:
             --path "$PROJECT_DIR" \
             --import
 
-      # 11. Validate project
+      # 12. Validate project
       - name: Validate project
         shell: bash
         run: |
@@ -224,45 +238,52 @@ jobs:
             --path "$PROJECT_DIR" \
             --quit-after 3
 
-      # 12. Check Android export preset
-      - name: Check Android preset
+      # 13. Prepare APK output directory
+      - name: Prepare build directory
         shell: bash
         run: |
           set -e
 
-          if ! grep -q 'name="Android"' \
-            "$PROJECT_DIR/export_presets.cfg"; then
-            echo "ERROR: Android export preset not found"
+          mkdir -p "$PROJECT_DIR/build"
+
+          if [ ! -d "$PROJECT_DIR/build" ]; then
+            echo "ERROR: build directory unavailable"
             exit 1
           fi
 
-          echo "Android preset found"
+          touch "$PROJECT_DIR/build/.write_test"
+          rm "$PROJECT_DIR/build/.write_test"
 
-      # 13. Export APK
+          echo "APK output directory ready"
+
+      # 14. Export Android APK
       - name: Export Android APK
         shell: bash
         run: |
           set -e
 
-          mkdir -p build
+          OUTPUT_APK="$PROJECT_DIR/build/DARK_FOREST_LIFE.apk"
+
+          echo "Export destination: $OUTPUT_APK"
 
           godot --headless \
             --path "$PROJECT_DIR" \
             --export-debug Android \
-            build/DARK_FOREST_LIFE.apk
+            "$OUTPUT_APK"
 
-          if [ ! -s build/DARK_FOREST_LIFE.apk ]; then
-            echo "ERROR: APK was not generated"
+          if [ ! -s "$OUTPUT_APK" ]; then
+            echo "ERROR: APK export failed"
             exit 1
           fi
 
           echo "APK successfully generated"
+          ls -lh "$OUTPUT_APK"
 
-      # 14. Upload APK
+      # 15. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: DARK-FOREST-LIFE-APK
-          path: build/DARK_FOREST_LIFE.apk
+          path: extracted/**/build/DARK_FOREST_LIFE.apk
           if-no-files-found: error
           retention-days: 14
