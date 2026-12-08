@@ -15,21 +15,26 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
+      # 1. Download repository
       - name: Checkout source
         uses: actions/checkout@v5
 
+      # 2. Setup Java
       - name: Setup Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Configure Android SDK
       - name: Configure Android SDK
         shell: bash
         run: |
           set -e
+
           export ANDROID_HOME=/usr/local/lib/android/sdk
           export ANDROID_SDK_ROOT="$ANDROID_HOME"
+
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
 
@@ -48,18 +53,28 @@ jobs:
           echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
+          echo "Android SDK ready"
+
+      # 4. Install Android packages
       - name: Install SDK packages
         shell: bash
         run: |
           set -e
+
           set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses
           set -o pipefail
 
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platform-tools"
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "platforms;android-35"
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install "build-tools;35.0.0"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            --install "platform-tools"
 
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            --install "platforms;android-35"
+
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" \
+            --install "build-tools;35.0.0"
+
+      # 5. Extract DARK.zip
       - name: Extract DARK.zip
         shell: bash
         run: |
@@ -68,7 +83,7 @@ jobs:
           ZIP_FILE="DARK.zip"
 
           if [ ! -f "$ZIP_FILE" ]; then
-            echo "ERROR: DARK.zip not found in repository root"
+            echo "ERROR: DARK.zip not found"
             ls -la
             exit 1
           fi
@@ -78,25 +93,27 @@ jobs:
           mkdir -p extracted
           unzip -q "$ZIP_FILE" -d extracted
 
-          PROJECT_FILE=$(find extracted -type f -name project.godot -print -quit)
+          PROJECT_FILE=$(find extracted \
+            -type f -name project.godot -print -quit)
 
           if [ -z "$PROJECT_FILE" ]; then
-            echo "ERROR: project.godot not found inside DARK.zip"
+            echo "ERROR: project.godot not found in DARK.zip"
             find extracted -maxdepth 4 -type f | head -100
             exit 1
           fi
 
           PROJECT_DIR=$(dirname "$PROJECT_FILE")
+
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
           echo "Godot project: $PROJECT_DIR"
-          echo "===== Project files ====="
-          ls -la "$PROJECT_DIR"
 
+      # 6. Install Godot 4.7.2
       - name: Install Godot 4.7.2
         shell: bash
         run: |
           set -e
+
           VERSION=4.7.2
 
           wget -q \
@@ -104,15 +121,20 @@ jobs:
             -O godot.zip
 
           unzip -q godot.zip
+
           chmod +x "Godot_v${VERSION}-stable_linux.x86_64"
 
-          sudo mv "Godot_v${VERSION}-stable_linux.x86_64" /usr/local/bin/godot
+          sudo mv "Godot_v${VERSION}-stable_linux.x86_64" \
+            /usr/local/bin/godot
+
           godot --version
 
+      # 7. Install Android export templates
       - name: Install Android Export Templates
         shell: bash
         run: |
           set -e
+
           VERSION=4.7.2
 
           wget -q \
@@ -120,41 +142,108 @@ jobs:
             -O templates.tpz
 
           TEMPLATE_DIR="$HOME/.local/share/godot/export_templates/${VERSION}.stable"
+
           mkdir -p "$TEMPLATE_DIR"
+
           unzip -q templates.tpz -d /tmp/godot_templates
+
           cp -r /tmp/godot_templates/templates/* "$TEMPLATE_DIR/"
 
-      - name: Inspect main scene
+          echo "Export templates installed"
+
+      # 8. Enable ETC2/ASTC for Android
+      - name: Configure Android texture compression
         shell: bash
         run: |
           set -e
-          echo "===== project.godot ====="
-          sed -n '1,100p' "$PROJECT_DIR/project.godot"
 
-          echo "===== main.tscn ====="
-          if [ -f "$PROJECT_DIR/scenes/main.tscn" ]; then
-            nl -ba "$PROJECT_DIR/scenes/main.tscn" | sed -n '1,80p'
+          PROJECT_FILE="$PROJECT_DIR/project.godot"
+
+          if grep -q '^\[rendering\]' "$PROJECT_FILE"; then
+            if grep -q '^textures/vram_compression/import_etc2_astc=' "$PROJECT_FILE"; then
+              sed -i \
+                's/^textures\/vram_compression\/import_etc2_astc=.*/textures\/vram_compression\/import_etc2_astc=true/' \
+                "$PROJECT_FILE"
+            else
+              sed -i \
+                '/^\[rendering\]/a textures/vram_compression/import_etc2_astc=true' \
+                "$PROJECT_FILE"
+            fi
           else
-            echo "ERROR: scenes/main.tscn not found"
+            printf '\n[rendering]\ntextures/vram_compression/import_etc2_astc=true\n' \
+              >> "$PROJECT_FILE"
+          fi
+
+          echo "===== Android texture setting ====="
+          grep -A5 '^\[rendering\]' "$PROJECT_FILE"
+
+      # 9. Inspect project
+      - name: Inspect Godot project
+        shell: bash
+        run: |
+          set -e
+
+          echo "===== project.godot ====="
+          sed -n '1,120p' "$PROJECT_DIR/project.godot"
+
+          echo "===== Main scene ====="
+
+          if [ -f "$PROJECT_DIR/scenes/main.tscn" ]; then
+            nl -ba "$PROJECT_DIR/scenes/main.tscn" | head -100
+          else
+            echo "WARNING: scenes/main.tscn not found"
+          fi
+
+          echo "===== Android export preset ====="
+
+          if [ -f "$PROJECT_DIR/export_presets.cfg" ]; then
+            cat "$PROJECT_DIR/export_presets.cfg"
+          else
+            echo "ERROR: export_presets.cfg not found"
             exit 1
           fi
 
+      # 10. Import project
       - name: Import project
         shell: bash
         run: |
           set -e
-          godot --headless --editor --path "$PROJECT_DIR" --import
 
+          godot --headless \
+            --editor \
+            --path "$PROJECT_DIR" \
+            --import
+
+      # 11. Validate project
       - name: Validate project
         shell: bash
         run: |
           set -e
-          godot --headless --path "$PROJECT_DIR" --quit-after 3
 
+          godot --headless \
+            --path "$PROJECT_DIR" \
+            --quit-after 3
+
+      # 12. Check Android export preset
+      - name: Check Android preset
+        shell: bash
+        run: |
+          set -e
+
+          if ! grep -q 'name="Android"' \
+            "$PROJECT_DIR/export_presets.cfg"; then
+            echo "ERROR: Android export preset not found"
+            exit 1
+          fi
+
+          echo "Android preset found"
+
+      # 13. Export APK
       - name: Export Android APK
         shell: bash
         run: |
           set -e
+
           mkdir -p build
 
           godot --headless \
@@ -169,6 +258,7 @@ jobs:
 
           echo "APK successfully generated"
 
+      # 14. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
